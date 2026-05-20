@@ -1,0 +1,99 @@
+### 💻 File 2: `incident_orchestrator.py`
+
+```python
+import os
+import boto3
+import json
+import logging
+
+# Configure production-grade execution logging
+logger = logging.getLogger()
+logger.setLevel(logging.INFO)
+
+iam_client = boto3.client('iam')
+ec2_client = boto3.client('ec2')
+waf_client = boto3.client('wafv2')
+
+def lambda_handler(event, context):
+    """
+    Main orchestration router for automated threat containment.
+    Parses incoming event signatures and maps them to tactical playbooks.
+    """
+    logger.info(f"Received Threat Payload Signature: {json.dumps(event)}")
+    
+    # Extract metadata properties from incoming GuardDuty finding format
+    detail = event.get('detail', {})
+    finding_type = detail.get('type', '')
+    severity = detail.get('severity', 0.0)
+    
+    logger.info(f"Evaluating Threat Vector: {finding_type} | Severity Score: {severity}")
+    
+    # Filter for Critical Severity thresholds to avoid accidental false-positive production interruptions
+    if severity < 7.0:
+        logger.info("Threat severity remains below action boundaries. Logging anomaly for standard SIEM audit queues.")
+        return {'statusCode': 200, 'body': 'No execution needed.'}
+        
+    # ROUTER PLAYBOOK 01: Compromised Credentials Handling
+    if 'IAMUser' in finding_type or 'UnauthorizedAccess' in finding_type:
+        user_name = detail.get('resource', {}).get('accessKeyDetails', {}).get('userName')
+        if user_name:
+            execute_credential_kill_switch(user_name)
+            
+    # ROUTER PLAYBOOK 02: Network Level Intrusion Handling
+    if 'Backdoor' in finding_type or 'Trojan' in finding_type:
+        instance_id = detail.get('resource', {}).get('instanceDetails', {}).get('instanceId')
+        if instance_id:
+            execute_network_isolation(instance_id)
+
+    return {
+        'statusCode': 200,
+        'body': json.dumps('Incident Response Containment Successfully Automated.')
+    }
+
+def execute_credential_kill_switch(user_name):
+    """
+    Appends an explicit Deny-All policy directly to a compromised identity surface.
+    Bypasses permission structures to enforce instant remediation.
+    """
+    deny_all_policy = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Deny",
+                "Action": "*",
+                "Resource": "*"
+            }
+        ]
+    }
+    
+    logger.warning(f"CRITICAL OVERRIDE: Neutralizing compromised user identity: {user_name}")
+    
+    try:
+        iam_client.put_user_policy(
+            UserName=user_name,
+            PolicyName='Emergency-Incident-Response-Isolation-Boundary',
+            PolicyDocument=json.dumps(deny_all_policy)
+        )
+        logger.info(f"SUCCESS: Explicit Deny-All locked onto identity: {user_name}")
+    except Exception as error:
+        logger.error(f"FAIL: Unable to attach emergency inline boundary policy: {str(error)}")
+        raise error
+
+def execute_network_isolation(instance_id):
+    """
+    Strips existing security parameters from an instance and replaces them with an isolated bunker group.
+    """
+    quarantine_sg_id = os.environ.get('QUARANTINE_SECURITY_GROUP_ID')
+    
+    logger.warning(f"CRITICAL OVERRIDE: Isolating blast-radius profile for target host: {instance_id}")
+    
+    try:
+        # Swap existing security rules for the strict zero-rules isolation container
+        ec2_client.modify_instance_attribute(
+            InstanceId=instance_id,
+            Groups=[quarantine_sg_id]
+        )
+        logger.info(f"SUCCESS: Host target {instance_id} encapsulated within isolated group {quarantine_sg_id}")
+    except Exception as error:
+        logger.error(f"FAIL: Network isolation sequence rejected by VPC API: {str(error)}")
+        raise error
